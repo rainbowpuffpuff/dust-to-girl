@@ -9,3 +9,5 @@ my_painter/
 *.part*
 # other people's pictures that only the film quotes
 /docs/film/
+# packed for the web host by website.py
+/website/

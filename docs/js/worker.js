@@ -24,18 +24,31 @@ let home = "", kept = null; // where his files are, and he himself as a file
 
 // ---------------------------------------------------------------- loading
 
-async function download(url, name) {
-  const answer = await fetch(url);
-  if (!answer.ok) throw new Error(`${name} is missing (${answer.status})`);
-  const total = +answer.headers.get("Content-Length") || 0, parts = [];
+// one file, or several that belong together. When the line breaks, he tries again
+async function download(urls, name, total = 0) {
+  const parts = [];
   let got = 0, last = 0;
-  for (const reader = answer.body.getReader(); ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    parts.push(value);
-    got += value.length;
-    if (now() - last > 60) say({ is: "loading", name, got, total }), (last = now());
-  }
+  for (const url of [urls].flat())
+    for (let again = 1; ; again++) {
+      const had = parts.length, before = got;
+      try {
+        const answer = await fetch(url);
+        if (!answer.ok) throw Object.assign(new Error(`${name} is missing (${answer.status})`), { gone: true });
+        total ||= +answer.headers.get("Content-Length") || 0;
+        for (const reader = answer.body.getReader(); ; ) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          parts.push(value);
+          got += value.length;
+          if (now() - last > 60) say({ is: "loading", name, got, total }), (last = now());
+        }
+        break;
+      } catch (error) {
+        if (error.gone || again > 3) throw error;
+        (parts.length = had), (got = before); // the line broke: this file once more
+        await new Promise((ok) => setTimeout(ok, 700 * again));
+      }
+    }
   say({ is: "loading", name, got, total: got });
   const all = new Uint8Array(got);
   let at = 0;
@@ -47,7 +60,8 @@ async function download(url, name) {
 async function fetchHim(base) {
   const url = new URL(base + "painter.onnx", self.location.href).href;
   let stamp = `v${man.version}`;
-  try {
+  if (man.pieces) stamp += "-" + man.stamp; // on the internet he comes in pieces (website.py), and the list says which ones
+  else try {
     const head = await fetch(url, { method: "HEAD" });
     if (head.ok) stamp += `-${head.headers.get("Content-Length")}-${Date.parse(head.headers.get("Last-Modified")) || 0}`;
   } catch {} // offline: the version number has to do
@@ -63,7 +77,7 @@ async function fetchHim(base) {
       }
     }
   } catch {}
-  const fresh = await download(url, "he");
+  const fresh = await download(man.pieces?.map((p) => new URL(base + p, self.location.href).href) ?? url, "he", man.bytes);
   try {
     for (const key of await cupboard.keys()) if (key.url.startsWith(url)) await cupboard.delete(key);
     await cupboard.put(`${url}?${stamp}`, new Response(fresh.slice(0)));
