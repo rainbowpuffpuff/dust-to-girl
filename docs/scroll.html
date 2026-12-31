@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en-GB" data-light>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>There’s no girl in this picture. Just scroll</title>
+<meta name="description" content="A small AI that paints portraits out of pure dust. The whole story in one scroll: fly into the pearl, play against him, watch him grow up.">
+<meta name="theme-color" content="#0d1312">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/fell.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/recursive.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="scroll.css">
+</head>
+<body>
+
+<nav class="ways" aria-label="Two ways through this page">
+  <a href="scroll.html" aria-current="page">Just scroll</a>
+  <a href="./" data-other>Play around</a>
+</nav>
+
+<main class="track">
+  <div class="stage">
+    <canvas aria-hidden="true"></canvas>
+  </div>
+</main>
+<i class="far" aria-hidden="true"><i></i></i>
+
+<noscript><p class="sorry">This page is a film that you scroll, and it needs JavaScript.</p></noscript>
+<script type="module" src="js/scroll/main.js"></script>
+</body>
+</html>

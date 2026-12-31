@@ -1,0 +1,223 @@
+/* "Just scroll": one stage that stays, and a long track behind it that the browser scrolls. */
+
+:root { --u: 1; } /* how much larger than 1440 by 810 the window is. main.js sets it */
+html { scroll-behavior: auto; background: #0d1312; scrollbar-color: #3a4f4c #0d1312; }
+body { background: #0d1312; color: var(--lead); --ink: var(--lead); --soft: var(--lead-soft); --faint: #7c8d89; --line: var(--night-line); --card: var(--night2); color-scheme: dark; }
+.track { display: block; position: relative; }
+.stage { position: sticky; top: 0; height: 100vh; height: 100lvh; overflow: hidden; --low: calc(100lvh - 100svh); }
+.stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.spot { position: absolute; left: 0; width: 1px; height: 1px; }
+.far { position: fixed; z-index: 5; left: 0; top: 0; bottom: 0; width: 3px; background: rgb(255 255 255 / .08); }
+.far > i { position: absolute; inset: 0; background: var(--yellow); transform: scaleY(0); transform-origin: top; }
+.sorry { position: absolute; z-index: 3; inset: 40vh 24px auto; margin: auto; max-width: 34em; text-align: center; }
+
+.scene { position: absolute; inset: 0 0 var(--low); visibility: hidden; opacity: 0; transition: opacity .3s, visibility 0s .3s; pointer-events: none; }
+.scene.on { visibility: visible; opacity: 1; transition: opacity .3s; }
+.scene > *, .scene [data-beat] { opacity: 0; transition: opacity .4s; } .scene > .there, .scene [data-beat].there { opacity: 1; }
+.scene a, .scene button { pointer-events: none; } .scene .there a, .scene .there button { pointer-events: auto; }
+
+/* a dark cloud behind words that stand on the painting */
+.scene::before, .scene::after { content: ""; position: absolute; inset: 0 0 calc(-1 * var(--low)); }
+.scene::before { opacity: var(--talks, 0); background: radial-gradient(62% 46% at 21% 70%, rgb(8 13 12 / .8), rgb(8 13 12 / .5) 46%, transparent 74%); }
+.scene::after { opacity: var(--ends, 0); background: radial-gradient(58% 78% at 15% 50%, rgb(8 13 12 / .8), rgb(8 13 12 / .52) 50%, transparent 78%); }
+
+.fly-line, .opening, .fly-end, .beside, .table { position: absolute; z-index: 2; left: max(24px, calc(50vw - 560px * var(--u))); }
+.fly-line { bottom: 21vh; }
+.fly-card { z-index: 2; pointer-events: none; left: var(--card); }
+.fly-title { margin-bottom: calc(26px * var(--u)); }
+.big { font: 400 clamp(18px, 1.62vw, calc(23.300px * var(--u)))/1.45 var(--hand); color: #dcdcd0; margin: 0 0 .8em; text-wrap: pretty; } .big b { color: #fdfaf3; font-weight: 600; }
+.big.bet { color: var(--yellow); }
+
+/* the first picture */
+.opening { left: max(24px, calc(50vw - 640px * var(--u))); top: 50%; transform: translateY(-52%); width: min(calc(340px * var(--u)), 27vw); }
+.opening h1 { font-size: clamp(34px, 4vw, calc(62px * var(--u))); line-height: 1; color: #fdfaf3; margin-bottom: calc(24px * var(--u)); }
+.mouse { display: block; width: calc(25px * var(--u)); height: calc(40px * var(--u)); margin-top: calc(28px * var(--u)); border: 2px solid var(--lead-soft); border-radius: calc(14px * var(--u)); position: relative; }
+.mouse::before { content: ""; position: absolute; left: 50%; top: calc(7px * var(--u)); width: calc(5px * var(--u)); height: calc(9px * var(--u)); margin-left: -2.5px; border-radius: calc(9px * var(--u)); background: var(--yellow); animation: wheel 1.7s ease-in-out infinite; }
+@keyframes wheel { 0% { transform: translateY(0); opacity: 0; } 25% { opacity: 1; } 75% { transform: translateY(calc(11px * var(--u))); opacity: 0; } 100% { opacity: 0; } }
+
+/* the two touches of paint */
+.fly-end.paint { top: 50%; transform: translateY(-50%); width: min(calc(430px * var(--u)), 40vw); }
+.turns { display: grid; align-items: end; min-height: 3.2em; margin-bottom: calc(26px * var(--u)); font-size: clamp(34px, 4vw, calc(58px * var(--u))); }
+.turns > * { grid-area: 1 / 1; margin: 0; font-size: 1em; line-height: 1.04; opacity: 0; transition: opacity .35s; } .turns > .there { opacity: 1; }
+.fly-sum .fly-round { cursor: default; } .fly-round.now canvas { box-shadow: 0 0 0 3px #0b0a0a, 0 0 0 10px var(--frame), 0 8px 20px rgb(0 0 0 / .5); }
+.under { display: grid; margin-top: calc(18px * var(--u)); min-height: 5.6em; } .under > * { grid-area: 1 / 1; opacity: 0; transition: opacity .35s; } .under > .there { opacity: 1; }
+
+/* words next to the TV */
+.beside { top: 50%; transform: translateY(-52%); width: min(calc(440px * var(--u)), 38vw); }
+.beside.high { top: 28.5%; } .beside.high > * { align-self: end; } .beside.high { align-items: end; }
+.scene > .turning { display: grid; align-items: center; opacity: 1; } .turning > * { grid-area: 1 / 1; }
+
+/* what is known about the one in the museum: answers under dust */
+.known { display: grid; gap: calc(16px * var(--u)); } .known .q { margin: 0 0 calc(6px * var(--u)); font: 600 calc(20px * var(--u))/1.3 var(--hand); color: #fdfaf3; }
+.known .a { position: relative; height: calc(74px * var(--u)); border-radius: calc(5px * var(--u)); overflow: hidden; background: #16201f; }
+.known .a p { margin: 0; padding: calc(9px * var(--u)) calc(14px * var(--u)) 0; font: 430 calc(17px * var(--u))/1.4 var(--hand); color: #e4e0d4; } .known .a small { display: block; font: 430 calc(17px * var(--u))/1.3 var(--hand); color: var(--lead-soft); }
+.known .a canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.known .shut { position: absolute; inset: 0; display: grid; place-items: center start; padding: 0 calc(14px * var(--u)); } .known .shut span { background: #0d1312; border-radius: calc(4px * var(--u)); padding: calc(6px * var(--u)) calc(12px * var(--u)); font: 500 calc(16.800px * var(--u))/1.35 var(--hand); color: #fdfaf3; } .known .shut b { color: var(--yellow); font-weight: 640; }
+
+/* the number of the dust, on a little plate under the TV */
+.number { position: absolute; z-index: 2; left: 0; top: 0; opacity: 0; font: 560 calc(19px * var(--u))/1.2 var(--hand); color: var(--yellow); letter-spacing: .01em; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.number.quiet, .number.quiet b { color: var(--lead-soft); } .number.tight { white-space: normal; width: 74px; text-align: center; font-size: 13.5px; line-height: 1.08; } .number small:empty, .number b:empty { display: none; }
+.number small { font: 460 calc(17px * var(--u))/1.2 var(--hand); color: var(--lead-soft); margin-right: .45em; }
+
+/* ---------------------------------------------------------------- the game */
+.table { top: 50%; transform: translateY(-50%); width: min(calc(452px * var(--u)), 39vw); }
+.table .head { display: flex; flex-flow: row nowrap; justify-content: space-between; align-items: baseline; font: 600 calc(17px * var(--u))/1.3 var(--hand); color: #fdfaf3; margin: 0 0 calc(12px * var(--u)); } .table .head small { font: 500 calc(16px * var(--u))/1.3 var(--hand); color: var(--lead-soft); font-variant-numeric: tabular-nums; }
+.faces { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(14px * var(--u)); }
+.face { --fill: 0; position: relative; border-radius: calc(16px * var(--u)); transform-origin: 50% 100%; transition: opacity .3s, transform .15s; } .face canvas { position: relative; display: block; width: 100%; border-radius: calc(13px * var(--u)); }
+.face::before { content: ""; position: absolute; inset: calc(-6px * var(--u)); border-radius: calc(19px * var(--u)); opacity: 0; background: conic-gradient(var(--yellow) calc(var(--fill) * 1turn), #f2efe5 0); }
+.face.framed { transform: scale(1.05); } .face.framed::before, .face.right::before, .face.wrong::before { opacity: 1; } .face.right::before { background: var(--yellow); } .face.wrong::before { background: #f08069; } .face.pale { opacity: .34; }
+.told { display: flex; gap: calc(18px * var(--u)); justify-content: space-between; margin: calc(20px * var(--u)) 0 calc(18px * var(--u)); min-height: calc(128px * var(--u)); }
+.news { margin: 0; font: 440 clamp(17px, 1.35vw, calc(19.5px * var(--u)))/1.45 var(--hand); color: #e4e0d4; text-wrap: pretty; } .news b { color: #fdfaf3; font-weight: 640; }
+.saw { opacity: 0; transition: opacity .35s; } .saw.there { opacity: 1; }
+.table .race { color: var(--lead); grid-template-columns: auto minmax(0, 1fr) max(62px, calc(74px * var(--u))); } .table .race > small { white-space: nowrap; }
+.table .lane::before { background: rgb(255 255 255 / .1); }
+.buzzer { --fill: 0; position: absolute; z-index: 3; aspect-ratio: 1; translate: -50% -50%; }
+.buzzer i { position: absolute; inset: 15%; border-radius: 50%; background: var(--pearl); box-shadow: 0 3px 9px rgb(0 0 0 / .5), 0 0 0 2px #3a2413; opacity: .55; transition: opacity .3s, transform .15s; }
+.buzzer.ready i { opacity: 1; } .buzzer.pressed i { opacity: 1; transform: scale(.88); background: radial-gradient(circle at 36% 28%, #fff3c4, #edc043 46%, #a87812 100%); }
+.buzzer svg { position: absolute; inset: 0; transform: rotate(-90deg); overflow: visible; opacity: 0; transition: opacity .2s; } .buzzer.filling svg { opacity: 1; }
+.buzzer circle { fill: none; stroke: rgb(255 255 255 / .3); stroke-width: 9; } .buzzer circle.full { stroke: var(--yellow); stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--fill)); stroke-linecap: round; }
+.buzzer.rings::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 4px solid var(--yellow); animation: rings .7s ease-out forwards; } @keyframes rings { to { transform: scale(3.4); opacity: 0; } }
+
+/* ---------------------------------------------------------------- recorded: exactly 16 to 9, and nothing moves but the film */
+.recording { overflow: hidden; scrollbar-width: none; cursor: none; } .recording * { cursor: none !important; transition: none !important; animation: none !important; }
+.recording .ways, .recording .far, .recording .mouse { display: none; }
+.recording .track { height: 100vh !important; } .recording .stage { position: absolute; inset: 0; margin: auto; width: min(100vw, 177.778vh); height: min(100vh, 56.25vw); --low: 0px; }
+.recording .scene { inset: 0; }
+/* the game in the film: the button on the TV set is his, and your mark is a question mark */
+.recording .buzzer::after { content: ""; position: absolute; inset: 8%; border-radius: 50%; border: calc(4px * var(--u)) solid var(--yellow); transform: scale(calc(1 + 2.6 * var(--wave, 1))); opacity: calc(1 - var(--wave, 1)); }
+.recording .buzzer.pressed i { transform: none; box-shadow: 0 0 calc(34px * var(--u)) calc(6px * var(--u)) rgb(247 205 80 / .55), 0 0 0 2px #3a2413; }
+.face.found::before { opacity: var(--found, 0); background: var(--yellow); }
+.recording .table { width: calc(520px * var(--u)); } .recording .faces { width: min(100%, 52vh); } .recording .told { align-items: flex-end; min-height: calc(190px * var(--u)); margin: calc(6px * var(--u)) 0 calc(14px * var(--u)); } .recording .table .saw, .recording .table .saw canvas { width: calc(172px * var(--u)); } .recording .table .saw small { display: block; text-align: center; white-space: nowrap; } .knew { margin: auto 0 0; transform-origin: 0 100%; color: var(--yellow); font: 600 calc(40px * var(--u))/1.15 var(--hand); } .knew span, .knew b { display: block; } .knew b { font-weight: 700; } .knew:has(b:not(:empty)) { font-size: calc(27px * var(--u)); }
+.recording .table .lane { height: calc(34px * var(--u)); } .recording .table .lane :is(.now, .mark) { width: calc(32px * var(--u)); height: calc(32px * var(--u)); margin: calc(-16px * var(--u)); }
+.recording .lane .now::after { content: "?"; position: absolute; inset: 0; display: grid; place-items: center; font: 760 calc(23px * var(--u))/1 var(--hand); color: #1c1610; }
+/* in the film the voice says 95,222, and this plate says what he really learns from */
+.scene p.exact { width: max-content; font-size: calc(25px * var(--u)); color: #fdfaf3; background: rgb(8 13 12 / .88); padding: calc(9px * var(--u)) calc(16px * var(--u)) calc(11px * var(--u)); border-radius: calc(6px * var(--u)); }
+/* somebody speaks: headings and sentences go. Quotes, labels, numbers, code and the game's table stay (.shown = this one stays, too) */
+:is(.words-quotes, .words-off) .scene :is(h1, .fly-title, .fly-line, .big, .aside) { visibility: hidden; }
+.words-quotes .scene.on :is(.shown, .fly-line > small) { visibility: visible; }
+:is(.words-quotes, .words-off) .scene .label.read { visibility: hidden; } /* only for those who read the page themselves */
+/* nothing but the pictures, and what is written on things in the picture */
+.words-off .scene :is(.label, small, .fly-sum, .known, .best-line, .all-screws, .taken-out, .school-clock, .typed-line, .five-lines), .words-off .number { visibility: hidden; }
+.words-off .scene .table small { visibility: inherit; }
+:is(.words-quotes, .words-off) .table .news { visibility: hidden; } /* somebody says it */
+
+/* ---------------------------------------------------------------- phones: the picture above, the words below */
+@media (max-width: 759px) and (min-aspect-ratio: 9/10) { .opening h1, .fly-title, .turns { font-size: 30px; } }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) {
+  .scene::before, .scene::after { background: linear-gradient(0deg, rgb(8 13 12 / .92), rgb(8 13 12 / .72) 40%, transparent 64%); }
+  .opening, .fly-line, .fly-end.paint, .beside, .table { left: 22px; right: 22px; width: auto; max-width: none; transform: none; }
+  .opening { top: auto; bottom: 5vh; } .opening h1 { font-size: clamp(33px, 9.6vw, 42px); margin-bottom: 12px; } .opening .big { max-width: 17em; margin: 0; } .mouse { position: absolute; right: 4px; bottom: 4px; margin: 0; }
+  .fly-line { bottom: 12vh; } .scene .fly-card { display: none; }
+  .fly-end.paint { top: auto; bottom: 4vh; } .turns { font-size: clamp(27px, 7.6vw, 34px); min-height: 2.2em; margin-bottom: 14px; } .fly-sum { max-width: 300px; } .fly-round { font-size: 13px; } .under { margin-top: 10px; min-height: 5.8em; } .under .label { font-size: 13.500px; }
+  .beside, .beside.high, .table { top: calc(62px + min(86vw, 44svh) + 34px); } .beside.high { top: calc(62px + min(86vw, 44svh) + 46px); align-items: start; } .beside.high > * { align-self: start; } .beside .fly-title { font-size: clamp(30px, 8.6vw, 38px); margin-bottom: 12px; } .big { font-size: 16.500px; line-height: 1.45; }
+  .known { gap: clamp(5px, 1.1svh, 9px); } .known .a { height: clamp(46px, 6.5svh, 56px); } .known .q { font-size: 15px; margin-bottom: 2px; } .known .a p { font-size: min(14px, 3.55vw); padding: 6px 10px 0; } .known .a small { font-size: 12.500px; } .known .shut span { font-size: 14.500px; }
+  .faces { gap: 10px; } .table .head { font-size: 16px; margin-bottom: 10px; } .told { margin: 13px 0 8px; min-height: 92px; gap: 12px; } .news { font-size: 16px; line-height: 1.4; } .saw, .saw canvas { width: 66px; } .saw small { font-size: 11.500px; }
+  .table .race { gap: 6px 12px; font-size: 14px; } .table .lane { height: 22px; } .table .lane .mark, .table .lane .now { width: 17px; height: 17px; margin: -8.500px; }
+}
+/* on a wide screen the four faces stand two by two, large enough for a film on a phone */
+@media (min-width: 760px), (min-aspect-ratio: 9/10) and (min-height: 560px) {
+  .table { width: min(calc(480px * var(--u)), 36vw); } .faces { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(16px * var(--u)); width: min(100%, 46vh); }
+  .table .head { width: min(100%, 46vh); font-size: clamp(18px, 1.5vw, calc(24px * var(--u))); } .table .head small { font-size: clamp(17px, 1.4vw, calc(22px * var(--u))); }
+  .news { font-size: clamp(18px, 1.55vw, calc(25px * var(--u))); line-height: 1.4; } .told { min-height: clamp(120px, 21vh, calc(210px * var(--u))); margin: calc(18px * var(--u)) 0 calc(12px * var(--u)); } .saw, .saw canvas { width: clamp(90px, 8.4vw, calc(150px * var(--u))); } .saw small { font-size: calc(17px * var(--u)); }
+  .table .race { font-size: clamp(16px, 1.25vw, calc(20px * var(--u))); }
+}
+@media (prefers-reduced-motion: reduce) { .mouse::before { animation: none; } }
+.fly-sum .fly-round { text-align: center; }
+
+/* ---------------------------------------------------------------- builder B: 1b, Cleopatra, the wall, the bet, the nail, your turn */
+.fly-line.up { bottom: auto; top: 11vh; } .fly-line small { display: block; margin-top: calc(16px * var(--u)); font: 400 calc(14.5px * var(--u))/1.5 var(--hand); color: #d9d4c6; max-width: 27em; text-wrap: pretty; text-shadow: 0 0 9px rgb(0 0 0 / .95), 0 0 3px rgb(0 0 0 / .8); }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .fly-line.up { top: auto; bottom: 12vh; } br.w { display: none; } }
+/* the bet: two sums, made like the one of scene 1 */
+.fly-title.quote { font-size: clamp(25px, 2.55vw, calc(38px * var(--u))); line-height: 1.22; margin-bottom: calc(18px * var(--u)); } .both .turns { min-height: 2.2em; margin-bottom: calc(30px * var(--u)); } .both .fly-sum + .fly-sum { margin-top: calc(20px * var(--u)); opacity: 0; transition: opacity .4s; } .both .fly-sum.there { opacity: 1; }
+.fly-round.paint { --frame: #e4dedb; } .fly-round.dust { --frame: #7d8f8c; } .fly-round.girl { --frame: #edc043; }
+.fly-round.you { --frame: #edc043; } .fly-round.you i { display: grid; place-items: center; aspect-ratio: 1; margin-bottom: calc(10px * var(--u)); border-radius: 50%; border: 2px dashed var(--yellow); font: 400 clamp(26px, 2.4vw, calc(36px * var(--u)))/1 var(--head); color: var(--yellow); }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .both .turns { margin-bottom: 16px; min-height: 2.1em; } .both .fly-sum + .fly-sum { margin-top: 10px; } }
+
+/* your turn: what you type, and the five lines */
+.beside.own { --code: clamp(14px, min(calc(23px * var(--u)), calc((100vw - min(76vh, 46vw, 760px * var(--u)) - 96px) / 24.6)), 44px); left: max(24px, calc(50vw - 640px * var(--u))); width: min(calc(600px * var(--u)), 43vw); } .beside.own .big { max-width: 21em; }
+.typed-line { font: 480 var(--code)/1.45 var(--hand); font-variation-settings: "MONO" 1; color: var(--yellow); margin: calc(8px * var(--u)) 0 0; } .typed-line span { color: var(--lead-soft); } .typed-line i { font-style: normal; white-space: nowrap; }
+.five-lines { list-style: none; margin: 0 0 calc(18px * var(--u)); padding: 0; } .five-lines li { margin: 0 0 calc(12px * var(--u)); opacity: .3; }
+.five-lines code { display: block; font: 520 var(--code)/1.4 var(--hand); font-variation-settings: "MONO" 1; color: #fdfaf3; white-space: nowrap; background: none; padding: 0; } .five-lines span { display: block; font: 430 clamp(16px, 1.42vw, calc(20.5px * var(--u)))/1.35 var(--hand); color: #dcdcd0; }
+.to-him { margin: 0 0 calc(22px * var(--u)); } .to-him .button { font-size: calc(18px * var(--u)); } .to-him small { display: block; margin-top: calc(12px * var(--u)); font: 440 calc(17px * var(--u))/1.4 var(--hand); color: #dcdcd0; } .scene .credits { max-width: 35em; font-size: calc(14.5px * var(--u)); } .scene .credits + .credits { margin-top: calc(8px * var(--u)); } .scene .credits a { color: inherit; text-decoration-color: var(--yellow); text-underline-offset: 3px; }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .beside.own { --code: min(14px, calc((100vw - 44px) / 24.8)); left: 22px; width: auto; align-items: start; } .five-lines { margin-bottom: 10px; } .five-lines li { margin-bottom: 6px; } .five-lines span { font-size: 15.500px; } .to-him .button { font-size: 16px; } .to-him small { font-size: 14.500px; } .scene .credits { font-size: 12px; line-height: 1.34; } .scene .credits + .credits { margin-top: 5px; } .beside.sky { top: 74px; bottom: auto; align-items: start; } .number { font-size: 16.500px; } .number small { font-size: 15px; } }
+@media (min-width: 760px), (min-aspect-ratio: 9/10) { .fly-line small { font-size: calc(17px * var(--u)); } .scene .label .title { font-size: 1.04em; } }
+/* the ocean of frames: the words stand in the dark above the horizon */
+@media (min-width: 760px), (min-aspect-ratio: 9/10) { .beside.sky { top: 6.5vh; transform: none; width: min(calc(640px * var(--u)), 56vw); } .beside.sky .fly-title { font-size: calc(76px * var(--u)); margin-bottom: calc(8px * var(--u)); } .beside.sky .label { margin-top: calc(12px * var(--u)); width: min(calc(560px * var(--u)), 52vw); max-width: none; } }
+/* the wall: a small sign at the empty nail that can really be read */
+.number.tally { font-size: calc(22px * var(--u)); } .number.tally small { font-size: calc(18px * var(--u)); color: #e4e0d4; }
+.number.tag { background: rgb(8 13 12 / .84); padding: calc(6px * var(--u)) calc(13px * var(--u)) calc(8px * var(--u)); border-radius: calc(4px * var(--u)); } .number.tag small { color: #fdfaf3; font-size: calc(22px * var(--u)); margin: 0; } .number.tag b:not(:empty) { margin-left: .5em; font-size: calc(22px * var(--u)); }
+/* the dragons: the number that counts up stands still while it grows */
+.counter { font-variant-numeric: tabular-nums; }
+/* the last question on a phone: the place with the nail is smaller, so that the small print fits */
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .beside.own.last { top: calc(62px + min(86vw, 44svh) - 50px); } .own.last .to-him { margin-bottom: 12px; } .own.last .credits { line-height: 1.38; } }
+
+/* ---------------------------------------------------------------- builder A: the lesson, the screws, the school years, his head, the words, the lie */
+/* lesson, screws */
+.best-line { font: 560 clamp(20px, 2.1vw, calc(30px * var(--u)))/1.3 var(--hand); font-variation-settings: "MONO" 1; color: var(--yellow); margin: 0 0 calc(18px * var(--u)); white-space: nowrap; }
+.all-screws { font: 400 clamp(38px, 4.4vw, calc(64px * var(--u)))/1 var(--head); color: var(--yellow); margin: 0; font-variant-numeric: lining-nums tabular-nums; text-shadow: 0 1px 22px rgb(0 0 0 / .85); }
+.scene > .taken-out { position: absolute; z-index: 2; left: max(24px, calc(50vw - 560px * var(--u))); top: 58%; margin: 0; font: 440 calc(18px * var(--u))/1.3 var(--hand); color: var(--lead-soft); }
+.taken-out b { display: block; font: 400 clamp(28px, 3vw, calc(44px * var(--u)))/1.1 var(--head); color: var(--yellow); font-variant-numeric: lining-nums tabular-nums; }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .all-screws { font-size: 40px; } .scene > .taken-out { left: 22px; top: auto; bottom: 21vh; } .taken-out b { font-size: 28px; } }
+/* his head: words over the valley between the stairs */
+.number.plate { background: rgb(8 13 12 / .78); padding: calc(6px * var(--u)) calc(12px * var(--u)) calc(7px * var(--u)); border-radius: calc(4px * var(--u)); }
+.beside.valley { left: 50%; top: 25vh; transform: translate(-50%, -52%); width: min(calc(600px * var(--u)), 40vw); text-align: center; } .beside.valley .fly-title { margin-bottom: calc(14px * var(--u)); }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .beside.valley { left: 22px; right: 22px; top: calc(62px + min(86vw, 44svh) + 34px); width: auto; transform: none; text-align: left; } }
+/* a narrow column: his eyes talk to each other right next to it */
+@media (min-width: 760px), (min-aspect-ratio: 9/10) { .beside.high { top: 30%; width: min(calc(480px * var(--u)), 38vw); } .beside.high .fly-title { font-size: clamp(34px, 4.4vw, calc(63px * var(--u))); } /* words above a small TV: wider and a bit smaller, so that they need fewer lines */ .beside.narrow { width: min(calc(322px * var(--u)), 23.500vw); } .beside.narrow .big { text-wrap: balance; } .beside.narrow .fly-title { font-size: clamp(33px, 4.1vw, calc(59px * var(--u))); } .beside.at-school .fly-title { font-size: clamp(33px, 4.1vw, calc(59px * var(--u))); } }
+/* the words: two TVs above, one line below them. The slips of paper with what he hears. The round pictures from scene 1 come back for a moment */
+.beside.below { left: 50%; transform: translateX(-50%); text-align: center; align-items: start; } /* its width and its top come from words.js, measured */ .beside.below .fly-title { margin-bottom: calc(12px * var(--u)); }
+.scene > .wish { position: absolute; z-index: 3; left: 0; top: 0; padding: .5em .95em .6em; background: linear-gradient(174deg, #f8e08c, #eec850); color: #2b2008; font: 620 clamp(16px, 1.5vw, calc(22px * var(--u)))/1.15 var(--hand); font-variation-settings: "CASL" 1, "CRSV" 1; white-space: nowrap; border-radius: 2px; box-shadow: 0 9px 20px rgb(0 0 0 / .5), 0 1px 2px rgb(0 0 0 / .4); opacity: 0; transition: none; will-change: transform; } /* a layer of its own, always: otherwise the browser reuses an older drawing of it, and a recorded picture depends on the one before */
+.scene > .wish.blue { background: linear-gradient(174deg, #c3d1f6, #96adea); color: #131f45; } .scene > .wish.heard { box-shadow: 0 0 0 3px #fff3c4, 0 0 34px 8px rgb(247 205 80 / .55), 0 9px 20px rgb(0 0 0 / .5); }
+.twice { position: relative; margin-bottom: calc(10px * var(--u)); } .twice canvas { margin-bottom: 0; } .twice .once { position: absolute; inset: 0; opacity: 0; } .fly-round canvas { will-change: opacity; } /* always a layer of its own, for the same reason as the slips above */
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .beside.below { left: 22px; right: 22px; top: calc(62px + min(86vw, 44svh) + 34px); bottom: auto; width: auto; transform: none; text-align: left; min-height: 0; } .scene > .wish { font-size: 14.500px; } }
+.scene > .dial.loudness { position: absolute; z-index: 2; left: 0; top: 0; margin: 0; } .loudness .knob { cursor: default; } .loudness .ring span { font-size: clamp(13px, 1.25vw, calc(18px * var(--u))); cursor: default; }
+/* years */
+.beside.at-school { top: auto; bottom: 49.500%; transform: none; } .beside.at-school > * { align-self: end; } .beside.at-school { align-items: end; } .beside.at-school .fly-title { margin-bottom: calc(14px * var(--u)); } .beside.at-school .big { margin-bottom: .3em; }
+.scene > .school-clock { position: absolute; z-index: 2; left: max(24px, calc(50vw - 548px * var(--u))); top: 54%; display: flex; gap: calc(22px * var(--u)); align-items: center; }
+.school-clock p { margin: 0; font: 440 calc(17px * var(--u))/1.45 var(--hand); color: var(--lead-soft); font-variant-numeric: tabular-nums; } .school-clock span { display: block; } .school-clock b { display: block; font: 400 clamp(24px, 2.3vw, calc(33px * var(--u)))/1.15 var(--head); color: var(--yellow); font-variant-numeric: lining-nums; }
+.wall-clock { position: relative; width: calc(104px * var(--u)); aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle at 34% 26%, #fbf6e6, #e3d9bd 58%, #b7a985); box-shadow: 0 0 0 5px #23150c, 0 0 0 11px #8a5130, 0 0 0 12px #c98a5a, 0 14px 26px rgb(0 0 0 / .6), inset 0 3px 9px rgb(0 0 0 / .45); }
+.wall-clock s { position: absolute; left: calc(50% - 1px); top: 5%; width: 2px; height: 90%; background: linear-gradient(#33251a 9px, transparent 0); } .wall-clock s:nth-child(3n + 1) { width: 3.400px; left: calc(50% - 1.700px); background: linear-gradient(#33251a 13px, transparent 0); }
+.wall-clock i { position: absolute; left: 50%; bottom: 50%; border-radius: 3px; background: #22180f; transform-origin: 50% 100%; box-shadow: 0 1px 3px rgb(0 0 0 / .35); } .wall-clock .hour { width: calc(6px * var(--u)); height: 27%; margin-left: -3px; } .wall-clock .minute { width: calc(4px * var(--u)); height: 40%; margin-left: -2px; }
+.wall-clock::after { content: ""; position: absolute; inset: calc(50% - 5px); border-radius: 50%; background: #a8762c; }
+@media (max-width: 759px) and (max-aspect-ratio: 9/10) { .beside.at-school { top: calc(62px + min(97vw, 47svh) + 22px); bottom: auto; align-items: start; } .beside.at-school > * { align-self: start; } .scene > .school-clock { left: 22px; top: auto; bottom: 7vh; } .school-clock p { font-size: 15.500px; } .wall-clock { width: 78px; } }
+
+/* ---------------------------------------------------------------- what comes from style.css grows with the window, too */
+@media (min-width: 760px), (min-aspect-ratio: 9/10) {
+  .fly-line { font-size: clamp(32px, 4.1vw, calc(59px * var(--u))); } .fly-title { font-size: clamp(38px, 4.9vw, calc(70px * var(--u))); } .fly-title.quote { font-size: clamp(25px, 2.55vw, calc(38px * var(--u))); }
+  .scene .label { font-size: calc(17px * var(--u)); line-height: 1.42; } .fly-round { font-size: calc(17px * var(--u)); } .fly-sum { gap: calc(10px * var(--u)); } .fly-sum .sign { font: 500 calc(25px * var(--u))/1 var(--hand); padding-bottom: calc(30px * var(--u)); } .fly-card { width: calc(232px * var(--u)); } .scene .fly-card .title { font-size: calc(21px * var(--u)); line-height: 1.22; margin-bottom: calc(5px * var(--u)); }
+  .table .race > small { font-size: calc(17px * var(--u)); } .table .race-ends { font-size: calc(17px * var(--u)); } .table .lane { height: calc(28px * var(--u)); } .table .lane .mark, .table .lane .now { width: calc(20px * var(--u)); height: calc(20px * var(--u)); margin: calc(-10px * var(--u)); }
+}
+
+/* ---------------------------------------------------------------- aloud: the film on a phone. Somebody speaks and most people watch it 844 dots wide or less, so nothing that matters is smaller than about 36 of 1920 dots, and what stands beside the TV uses the empty half. The page itself stays as it is */
+.aloud .scene .label { font-size: calc(27px * var(--u)); line-height: 1.34; text-wrap: pretty; } .aloud .scene .label .title { font-size: 1.06em; } .aloud .label .more, .aloud .page-only { display: none; }
+.aloud .big.shown { font-size: calc(29px * var(--u)); line-height: 1.38; } .aloud .scene p.exact { font-size: calc(32px * var(--u)); }
+.aloud .number, .aloud .number.tally, .aloud .number.tag b:not(:empty) { font-size: calc(29px * var(--u)); } .aloud .number small, .aloud .number.tally small, .aloud .number.tag small { font-size: calc(27px * var(--u)); } .aloud .number.tally.slimmer { font-size: calc(24.5px * var(--u)); } .aloud .number.tally.slimmer small { font-size: calc(23.5px * var(--u)); }
+.aloud .number.name { white-space: pre; text-align: center; line-height: 1.12; }
+.aloud .number.aside { font-size: calc(36px * var(--u)); line-height: 1.15; } .aloud .number.aside small { display: block; margin: 0 0 calc(6px * var(--u)); font-size: calc(30px * var(--u)); } .aloud .number.aside.right { text-align: right; }
+/* the sums with the round pictures, and the museum's label */
+.aloud .scene .fly-card { width: calc(330px * var(--u)); } .aloud .fly-end.paint { width: calc(540px * var(--u)); top: 43%; } .aloud .fly-round { font-size: calc(27px * var(--u)); line-height: 1.14; } .aloud .fly-sum .sign { font-size: calc(40px * var(--u)); padding-bottom: calc(58px * var(--u)); }
+/* a painting comes closer next to this label */ .aloud .beside .label:has(.title) { width: calc(372px * var(--u)); }
+.aloud .beside.sky { width: calc(880px * var(--u)); } .aloud .beside.sky .label { width: calc(820px * var(--u)); }
+/* what is known about the machine in the museum: the question and the short answer count */
+.aloud .beside:has(> .known) { left: calc(50vw - 660px * var(--u)); width: calc(620px * var(--u)); } .aloud .known { gap: calc(22px * var(--u)); } .aloud .known .q { font-size: calc(38px * var(--u)); margin-bottom: calc(9px * var(--u)); }
+.aloud .known .a { height: calc(82px * var(--u)); border-radius: calc(7px * var(--u)); } .aloud .known > :last-child .a { height: calc(124px * var(--u)); } .aloud .known .a p { font-size: calc(31px * var(--u)); padding: calc(18px * var(--u)) calc(20px * var(--u)) 0; } .aloud .known .a small { display: none; }
+.aloud .known .shut { padding: 0 calc(16px * var(--u)); } .aloud .known .shut span { font-size: calc(30px * var(--u)); padding: calc(8px * var(--u)) calc(16px * var(--u)) calc(10px * var(--u)); }
+/* the clock hangs in the empty place on the school wall */
+.aloud .scene > .school-clock { left: calc(50vw - 403px * var(--u)); top: 42.6%; transform: translate(-50%, -50%); flex-direction: column; gap: calc(26px * var(--u)); text-align: center; white-space: nowrap; }
+.scene > .specs { opacity: 1; transition: none; } .specs { position: absolute; z-index: 2; left: calc(50vw - 662px * var(--u)); top: 45%; transform: translateY(-50%); display: grid; gap: calc(24px * var(--u)); } .specs > div { opacity: 0; } .specs b { display: block; font: 400 calc(54px * var(--u))/1.02 var(--head); color: var(--yellow); font-variant-numeric: lining-nums; } .specs span { display: block; font: 440 calc(28px * var(--u))/1.25 var(--hand); color: var(--lead-soft); }
+.aloud .school-clock p { font-size: calc(28px * var(--u)); line-height: 1.34; } .aloud .school-clock b { font-size: calc(62px * var(--u)); }
+.aloud .wall-clock { width: calc(206px * var(--u)); box-shadow: 0 0 0 calc(9px * var(--u)) #23150c, 0 0 0 calc(19px * var(--u)) #8a5130, 0 0 0 calc(21px * var(--u)) #c98a5a, 0 14px 26px rgb(0 0 0 / .6), inset 0 3px 9px rgb(0 0 0 / .45); }
+.aloud .wall-clock s { width: calc(3.4px * var(--u)); left: calc(50% - 1.7px * var(--u)); background: linear-gradient(#33251a calc(17px * var(--u)), transparent 0); } .aloud .wall-clock s:nth-child(3n + 1) { width: calc(6px * var(--u)); left: calc(50% - 3px * var(--u)); background: linear-gradient(#33251a calc(24px * var(--u)), transparent 0); }
+.aloud .wall-clock .hour { width: calc(11px * var(--u)); margin-left: calc(-5.5px * var(--u)); } .aloud .wall-clock .minute { width: calc(7px * var(--u)); margin-left: calc(-3.5px * var(--u)); } .aloud .wall-clock::after { inset: calc(50% - 9px * var(--u)); }
+/* the screws */
+.aloud .scene > .taken-out { left: calc(50vw - 640px * var(--u)); top: 43%; font-size: calc(32px * var(--u)); } .aloud .taken-out b { font-size: calc(92px * var(--u)); line-height: 1.05; }
+/* the exam */
+.aloud .scene > .table { left: calc(50vw - 600px * var(--u)); width: calc(540px * var(--u)); } .aloud .table .head { width: calc(100% - 90px * var(--u)); } .aloud .table .head, .aloud .table .head small { font-size: calc(32px * var(--u)); white-space: nowrap; } .aloud .faces { width: calc(46vh + 24px * var(--u)); }
+.aloud .told { min-height: calc(182px * var(--u)); margin: calc(8px * var(--u)) 0 calc(10px * var(--u)); } .aloud .table .saw { width: calc(224px * var(--u)); } .aloud .table .saw canvas { width: calc(142px * var(--u)); margin: 0 auto; } .aloud .table .saw small { font-size: calc(26px * var(--u)); } .aloud .knew { font-size: calc(46px * var(--u)); } .aloud .knew:has(b:not(:empty)) { font-size: calc(31px * var(--u)); }
+.aloud .table .race { font-size: calc(28px * var(--u)); gap: calc(8px * var(--u)) calc(16px * var(--u)); } .aloud .table .race-ends { font-size: calc(24px * var(--u)); height: calc(30px * var(--u)); }
+/* slips of paper, and the knob */
+.aloud .scene > .wish { font-size: calc(28px * var(--u)); } .aloud .scene > .wish.one { font-size: calc(31px * var(--u)); } .scene > .wish.red { background: linear-gradient(174deg, #e4493c, #c32d25); color: #fff; font-size: calc(58px * var(--u)); padding: .38em .8em .46em; } .scene > .wish.rabbi { background: linear-gradient(174deg, #f6eed9, #e6d9b8); color: #2a2219; font-size: calc(50px * var(--u)); padding: .32em .8em .42em; } /* the words he knows, and one that he doesn't (twelve.js) */ .aloud .loudness .ring span { font-size: calc(32px * var(--u)); }
+/* the five lines */
+.aloud .beside.own { --code: calc(25px * var(--u)); left: calc(50vw - 680px * var(--u)); width: calc(640px * var(--u)); } .aloud .five-lines span { font-size: calc(26px * var(--u)); }
+/* the bet, builder B: we picked her, and we say so. Only in a film that is spoken, beside the TV */
+.scene > .tried { position: absolute; z-index: 2; left: 0; top: 0; margin: 0; width: max-content; opacity: 0; transition: none; text-align: right; font: 460 calc(27px * var(--u))/1.34 var(--hand); color: #cfcdbf; } .tried b { font-weight: 560; color: var(--yellow); } .words-off .scene > .tried { visibility: hidden; }

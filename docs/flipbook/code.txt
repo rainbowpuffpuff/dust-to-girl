@@ -1,0 +1,1094 @@
+### model.py
+"""The painter.
+
+A neural network of the kind people call a "U-Net". You give him three things: a dusty picture, how dusty it is, and a few words.
+He answers one question: which picture could be under this dust?
+
+That is all he ever learns. Nobody ever teaches him how to paint.
+"""
+
+import math
+import os
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+SIZE = 128  # a picture has 128 x 128 dots, and every dot is three numbers: red, green and blue, from -1 to 1
+STEPS = 1000  # 0 = a clean picture, 1000 = nothing but dust
+
+
+def picture_left(step):
+    """How much of a picture is left after this many steps of dust: 1 = all of it, 0 = nothing at all.
+
+    Why times 2? A big picture is harder to hide than a small one, because he can average over more dots. So we throw more.
+    """
+    angle = step / STEPS * math.pi / 2
+    picture, dust = torch.cos(angle), 2 * torch.sin(angle)
+    return picture**2 / (picture**2 + dust**2)
+
+
+class Block(nn.Module):
+    """Looks at small neighbourhoods of the picture, and listens to what he has heard: how dusty is it, and which words did they say?"""
+
+    def __init__(self, wide, heard, drop):
+        super().__init__()
+        self.norm1 = nn.GroupNorm(16, wide)
+        self.conv1 = nn.Conv2d(wide, wide, 3, padding=1)
+        self.listen = nn.Linear(heard, 2 * wide)
+        self.norm2 = nn.GroupNorm(16, wide)
+        self.drop = nn.Dropout(drop)
+        self.conv2 = nn.Conv2d(wide, wide, 3, padding=1)
+        silent(self.conv2)
+
+    def forward(self, x, heard):
+        h = self.conv1(F.silu(self.norm1(x)))
+        shift, scale = self.listen(heard)[..., None, None].chunk(2, dim=1)
+        h = self.norm2(h) * (1 + scale) + shift
+        return x + self.conv2(self.drop(F.silu(h)))
+
+
+class Attention(nn.Module):
+    """Every spot looks at every other spot. The left eye wants to know where the right eye is."""
+
+    def __init__(self, wide):
+        super().__init__()
+        self.heads = wide // 64
+        self.norm = nn.GroupNorm(16, wide)
+        self.ask = nn.Conv2d(wide, 3 * wide, 1)
+        self.out = nn.Conv2d(wide, wide, 1)
+        silent(self.out)
+
+    def forward(self, x):
+        b, c, h, w = x.shape
+        query, key, value = self.ask(self.norm(x)).reshape(b, 3, self.heads, c // self.heads, h * w).transpose(-1, -2).unbind(1)
+        answer = F.scaled_dot_product_attention(query, key, value)
+        return x + self.out(answer.transpose(-1, -2).reshape(b, c, h, w))
+
+
+class Look(nn.Module):
+    """One look: first the neighbourhood, and on the two lower floors then the whole picture."""
+
+    def __init__(self, wide, heard, whole):
+        super().__init__()
+        self.block = Block(wide, heard, drop=0.1 if whole else 0.0)
+        self.attention = Attention(wide) if whole else nn.Identity()
+
+    def forward(self, x, heard):
+        return self.attention(self.block(x, heard))
+
+
+class Smaller(nn.Module):
+    """One floor down: four neighbouring spots become one. He steps back from the picture."""
+
+    def __init__(self, wide, wide_below):
+        super().__init__()
+        self.mix = nn.Conv2d(4 * wide, wide_below, 1)
+
+    def forward(self, x, heard):
+        return self.mix(F.pixel_unshuffle(x, 2))
+
+
+class Bigger(nn.Module):
+    """One floor up: one spot becomes four. He steps closer again."""
+
+    def __init__(self, wide, wide_above):
+        super().__init__()
+        self.mix = nn.Conv2d(wide, 4 * wide_above, 1)
+
+    def forward(self, x, heard):
+        return F.pixel_shuffle(self.mix(x), 2)
+
+
+class Bridge(nn.Module):
+    """On the way up he gets back the note he left on this floor on his way down.
+
+    In it he wrote where every speck of dust is, on each floor in one size. Without the note of the 64 x 64 floor the static stays in the
+    picture, and without the one of 32 x 32 she looks knitted.
+    """
+
+    def __init__(self, wide):
+        super().__init__()
+        self.mix = nn.Conv2d(2 * wide, wide, 1)
+
+    def forward(self, x, note):
+        return self.mix(torch.cat([x, note], dim=1))
+
+
+class Painter(nn.Module):
+    def __init__(self, words, wide=(64, 192, 384, 384), looks=(2, 2, 2, 1), heard=384, late=None):
+        super().__init__()
+        self.words, late = list(words), dict(late or {})
+        self.shape = {"wide": tuple(wide), "looks": tuple(looks), "heard": heard, "late": late}
+        self.register_buffer("late", torch.tensor([float(late.get(word, STEPS)) for word in words]), persistent=False)
+        self.hear = nn.Sequential(nn.Linear(64 + len(words) + 1, heard), nn.SiLU(), nn.Linear(heard, heard), nn.SiLU())
+
+        # Four neighbouring dots with three colours each become one spot with twelve numbers.
+        self.first = nn.Conv2d(12, wide[0], 3, padding=1)
+
+        # Four floors: 64 x 64 spots, 32 x 32, 16 x 16, 8 x 8. On the lowest one he sees the whole face at once.
+        floors = [(f, w, n, f >= len(wide) - 2) for f, (w, n) in enumerate(zip(wide, looks))]
+        self.down, self.middle, self.up = nn.ModuleList(), nn.ModuleList([Look(wide[-1], heard, True)]), nn.ModuleList()
+        for f, w, n, whole in floors:
+            self.down.extend(Look(w, heard, whole) for _ in range(n))
+            if f < len(wide) - 1:
+                self.down.append(Smaller(w, wide[f + 1]))
+        for f, w, n, whole in reversed(floors):
+            for _ in range(n):
+                self.up.extend([Bridge(w), Look(w, heard, whole)])
+            if f > 0:
+                self.up.append(Bigger(w, wide[f - 1]))
+
+        self.last = nn.Sequential(nn.GroupNorm(16, wide[0]), nn.SiLU(), nn.Conv2d(wide[0], 12, 3, padding=1))
+        silent(self.last[-1])
+
+    def forward(self, dusty, step, words, bent=None):
+        change = self.think(dusty, self.told(step, words, bent)).float()
+        left = picture_left(step)[:, None, None, None]
+        return left.sqrt() * dusty - (1 - left).sqrt() * change  # "I think this picture is under the dust"
+
+    def told(self, step, words, bent=None):
+        """What we tell him: how dusty it is, the words, and a secret switch: "this picture was bent" (only at school, see train.py).
+
+        When he paints, he hears "pearl earring" a little late, as soon as he can see where the ear is (late = {"pearl earring": 800}).
+        If we say it while there is nothing but dust, he doesn't hang a pearl on the girl. He paints another girl.
+        """
+        if not self.training:
+            words = words * ((self.late - step[:, None]) / 10 + 1).clamp(0, 1)
+        return torch.cat([waves(step), words, torch.zeros_like(words[:, :1]) if bent is None else bent], dim=1)
+
+    def think(self, x, told):
+        heard = self.hear(told)
+        x = self.first(F.pixel_unshuffle(x, 2))
+        notes = []
+        for step in self.down:
+            x = step(x, heard)
+            if isinstance(step, Look):
+                notes.append(x)
+        for step in self.middle:
+            x = step(x, heard)
+        for step in self.up:
+            x = step(x, notes.pop() if isinstance(step, Bridge) else heard)
+        return F.pixel_shuffle(self.last(x), 2)
+
+
+def silent(layer):
+    """At the beginning this layer says nothing. That makes learning calmer."""
+    nn.init.zeros_(layer.weight)
+    nn.init.zeros_(layer.bias)
+
+
+def waves(step, wide=64):
+    """A number between 0 and 1000, written as slow and fast waves. Networks like that better than one big number."""
+    speed = torch.exp(-math.log(10000) * torch.arange(wide // 2, device=step.device) / (wide // 2))
+    angle = step[:, None].float() * speed[None]
+    return torch.cat([angle.sin(), angle.cos()], dim=1)
+
+
+def save(painter, path, **more):
+    """Half the digits are enough for painting, and the file is half as big."""
+    numbers = {name: w.half().cpu().contiguous() for name, w in painter.state_dict().items()}
+    torch.save({"words": painter.words, "shape": painter.shape, "numbers": numbers, **more}, path)
+
+
+def load(path, device="cpu"):
+    saved = torch.load(path, map_location=device, weights_only=True)
+    painter = Painter(saved["words"], *saved["shape"].values()).to(device)
+    painter.load_state_dict({name: w.float() for name, w in saved["numbers"].items()})
+    return painter.eval()
+
+
+def computer():
+    """The graphics card if there is one. Without one it works too, it only takes a little longer."""
+    if torch.cuda.is_available():
+        return "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 2
+    torch.set_num_threads(max(1, min(8, cores // 2)))  # with all of them he gets slower: they wait for each other
+    return "cpu"
+
+
+### train.py
+"""Teach a painter of your own.
+
+    python train.py --hours 9        what we did, on one graphics card (RTX 5070 Ti)
+    python train.py --go-on          the computer went off? He goes on where he stopped
+    python paint.py girl "pearl earring" --painter my_painter.pt
+
+First you need the portraits: have a look into the folder "school".
+He never paints while he learns. He only gets portraits that we ruined with dust, and has to say what is under it.
+In short this is the whole lesson. The real one is further down, with all the details:
+
+    while hours < 9:
+        portrait, words = next(school)
+        dusty = ruin(portrait)
+        guess = look(dusty, words)
+        wrong = (guess - portrait) ** 2
+        wrong.backward()
+        teacher.step()
+"""
+
+import argparse
+import copy
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from diary import Diary
+from model import STEPS, Painter, computer, picture_left, save
+from unpack import faces
+
+HERE = Path(__file__).resolve().parent
+
+
+class School:
+    """All the portraits, and for each of them the words that fit."""
+
+    def __init__(self, folder, device):
+        self.words, self.device = json.loads((folder / "meta.json").read_text())["words"], device
+        self.pearl = self.words.index("pearl earring")
+        self.faces = torch.from_numpy(faces(folder))
+        words = torch.from_numpy(np.load(folder / "words.npy"))
+        self.said = (words == 1).float()  # 2 means "not sure". Then we say nothing
+
+        hidden = torch.from_numpy(np.load(folder / "holdout.npy"))  # he never gets to see these, they are for the exam
+        # Something shines at her ear, but we can't tell what? She stays at home. Or he learns that a girl sometimes comes with a pearl, and nobody said a word.
+        chance = torch.from_numpy(np.load(folder / "earring_chance.npy"))[:, 1]  # in percent. 255 means nobody looked, mostly men
+        seen = ~((words[:, self.pearl] == 2) & (chance >= 20) & (chance < 255))
+        seen[hidden] = False
+        self.lesson, self.exam = seen.nonzero()[:, 0], hidden
+        print(f"{len(self.faces):,} portraits. {len(self.lesson):,} to learn from, {len(hidden):,} hidden for the exam")
+        other = {"turned left": "turned right", "turned right": "turned left"}
+        self.in_the_mirror = [self.words.index(other.get(word, word)) for word in self.words]
+
+        # A pearl is tiny and rare. So girls with a pearl come three times as often, and each has a twin without it (twins.py).
+        twins = np.load(folder / "twins.npz")
+        self.twins = torch.from_numpy(twins["face"])
+        self.boxes = torch.from_numpy(np.load(folder / "pearl_box.npy")).long().view(len(self.faces), -1, 4)
+        self.twin = torch.full((len(self.faces),), -1)
+        self.twin[torch.from_numpy(twins["number"])] = torch.arange(len(self.twins))
+        with_twin = self.lesson[self.twin[self.lesson] >= 0]
+        self.lesson = torch.cat([self.lesson, with_twin, with_twin])
+        print(f"{len(with_twin):,} of them wear a pearl and have a twin without one")
+
+    def get(self, pick):
+        faces = self.faces[pick].to(self.device, non_blocking=True).permute(0, 3, 1, 2).float() / 127.5 - 1
+        return faces, self.said[pick].to(self.device, non_blocking=True)
+
+    def some(self, how_many):
+        """A handful of portraits: half of them in a mirror, some of them bent, and now and then we keep quiet about a word."""
+        pick = self.lesson[torch.randint(len(self.lesson), (how_many,))]
+        faces, words = self.get(pick)
+
+        # Every second time the twin sits there instead, and then of course nobody says "pearl earring".
+        swap = ((self.twin[pick] >= 0) & (torch.rand(how_many) < 0.5)).nonzero()[:, 0]
+        faces[swap] = self.twins[self.twin[pick[swap]]].to(self.device).permute(0, 3, 1, 2).float() / 127.5 - 1
+        words[swap, self.pearl] = 0
+        faces = torch.cat([faces, self.care(pick)], dim=1)  # a fourth layer: where he should look more carefully
+
+        maybe = lambda chance, *shape: (torch.rand(how_many, *shape, device=self.device) < chance).float()
+        mirror, bent = maybe(0.5, 1, 1, 1), maybe(0.3, 1)
+        faces = torch.where(mirror > 0, faces.flip(3), faces)
+        words = torch.where(mirror[:, :, 0, 0] > 0, words[:, self.in_the_mirror], words)  # in a mirror, left is right
+        faces = torch.where(bent[..., None, None] > 0, bend(faces), faces)
+        words = words * (1 - maybe(0.1, words.shape[1])) * (1 - maybe(0.13, 1))  # one word in ten, and every eighth time all of them
+        return faces[:, :3], words, bent, faces[:, 3:]
+
+    def care(self, pick):
+        """Mistakes around the pearl count five times, with the pearl and without. All others count once."""
+        x0, y0, x1, y1 = self.boxes[pick].to(self.device).unbind(2)
+        y, x = torch.meshgrid(torch.arange(128, device=self.device), torch.arange(128, device=self.device), indexing="ij")
+        away = lambda a, b, at: torch.maximum(a[..., None, None] - at, at - b[..., None, None])
+        near = (torch.maximum(away(x0, x1, x), away(y0, y1, y)) < 4) & (x0 >= 0)[..., None, None]
+        return 1 + 4 * near.any(1, keepdim=True).float()
+
+
+def bend(faces):
+    """Closer, tilted, pushed, in another light, always only a little. So he can't learn the pictures by heart.
+
+    When we do that, we tell him (the switch "bent" in model.py). So he knows that real pictures don't look like this.
+    """
+    n, device = len(faces), faces.device
+    some = lambda much: (torch.rand(n, device=device) * 2 - 1) * much
+    zoom, tilt = 0.93 + some(0.12), some(0.15)
+    c, s = zoom * tilt.cos(), zoom * tilt.sin()
+    where = torch.stack([torch.stack([c, -s, some(0.08)], 1), torch.stack([s, c, some(0.08)], 1)], 1)
+    faces = F.grid_sample(faces, F.affine_grid(where, faces.shape, align_corners=False), padding_mode="reflection", align_corners=False)
+    colours, care = faces[:, :3], faces[:, 3:]
+    grey = colours.mean(1, keepdim=True)
+    light, contrast, colour = (some(much)[:, None, None, None] for much in (0.15, 0.15, 0.3))
+    return torch.cat([((grey + (colours - grey) * (1 + colour)) * (1 + contrast) + light).clamp(-1, 1), care], dim=1)
+
+
+def ruin(picture, how_dusty):
+    """Throw dust on a picture. how_dusty = 1: you hardly see it. how_dusty = 1000: you see nothing else."""
+    left = picture_left(how_dusty)[:, None, None, None]
+    return left.sqrt() * picture + (1 - left).sqrt() * torch.randn_like(picture), 1 - left
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("--hours", type=float, default=9)
+    ask.add_argument("--batch", type=int, default=128, help="portraits per step. If your graphics card runs out of memory, try 32")
+    ask.add_argument("--data", type=Path, default=HERE / "data")
+    ask.add_argument("--out", type=Path, default=HERE / "my_painter.pt")
+    ask.add_argument("--go-on", action="store_true", help="go on where he stopped")
+    ask.add_argument("--eight", type=int, nargs=8, help="numbers of eight portraits for his diary: what does he believe is under their dust?")
+    ask.add_argument("--keep-free", type=float, default=2, help="so many gigabytes always stay free on the disk")
+    o = ask.parse_args()
+
+    torch.manual_seed(7)
+    torch.backends.cuda.matmul.allow_tf32 = True
+    device = computer()
+    fast = device == "cuda"  # half the digits, twice the speed
+    if not fast:
+        print("I see no NVIDIA card here. You can watch how it works, but learning takes far too long, and every page of his diary some minutes")
+    school = School(o.data, device)
+
+    painter = Painter(school.words, late={"pearl earring": 800}).to(device, memory_format=torch.channels_last)
+    calm = copy.deepcopy(painter).eval()  # the average of what he was in the last minutes. He is the one who paints in the end
+    teacher = torch.optim.AdamW(painter.parameters(), lr=5e-4, betas=(0.9, 0.99), weight_decay=1e-3, fused=fast)
+    student = torch.compile(painter) if fast and sys.platform == "linux" else painter  # the same painter, the computer only plans ahead
+    diary = Diary(o.out.with_suffix(""), painter, calm, teacher, school, o.eight, o.go_on, o.keep_free)
+    print(f"{sum(p.numel() for p in painter.parameters()) / 1e6:.1f} million numbers to learn")
+
+    while diary.hours < o.hours:
+        # These lines are the whole lesson.
+        picture, words, bent, care = school.some(o.batch)
+        how_dusty = ((1.2 * torch.randn(o.batch, device=device)).sigmoid() * STEPS).clamp(1)  # mostly half ruined, that's where he learns the most
+        dusty, dust_share = ruin(picture, how_dusty)
+        with torch.autocast(device, torch.bfloat16, enabled=fast):
+            guess = student(dusty, how_dusty, words, bent)  # which picture is under this dust?
+        wrong = (care * (guess - picture) ** 2 / dust_share).mean()  # how far off? With little dust on it, small mistakes count more
+
+        done = diary.hours / o.hours
+        teacher.param_groups[0]["lr"] = 5e-4 * min(1, (diary.steps + 1) / 500, (1 - done) * 4)  # careful at first, and calmer and calmer in the last quarter
+        teacher.zero_grad(set_to_none=True)
+        wrong.backward()
+        torch.nn.utils.clip_grad_norm_(painter.parameters(), 1.0)
+        teacher.step()
+
+        with torch.no_grad():
+            trust = 0.5 ** (o.batch / min(500_000, 1 + diary.seen / 20))  # he slowly forgets what he was half a million portraits ago
+            torch._foreach_lerp_(list(calm.parameters()), list(painter.parameters()), 1 - trust)
+        diary.write(o.batch, wrong)
+
+    diary.close()
+    save(calm, o.out, seen=diary.seen, hours=diary.hours)
+    print("saved", o.out)
+
+
+if __name__ == "__main__":
+    main()
+
+
+### paint.py
+"""Paint a portrait out of dust.
+
+    python paint.py girl "pearl earring"                      say it out loud (loudness 2)
+    python paint.py girl "pearl earring" --loud 0 1 2 8 30    the same dust, louder and louder
+    python paint.py girl "pearl earring" headscarf --dust 7   another handful of dust
+    python paint.py man beard hat --many 40                   forty handfuls of dust, forty men
+    python paint.py girl --wipes 10                           he has to hurry
+    python paint.py                                           nobody says a word
+
+The first word says who it is. All the others are what you really want, and those are the ones that get louder.
+"""
+
+import argparse
+from pathlib import Path
+
+import torch
+
+from model import SIZE, STEPS, computer, load, picture_left
+from pictures import sheet, show
+
+HERE = Path(__file__).resolve().parent
+DUST = 263  # if you don't say which handful: the one from the video
+
+
+def look(painter, dust, step, words):
+    """What could be under this dust, if somebody says these words?"""
+    return painter(dust, step.expand(len(dust)), words)
+
+
+def wipe(dust, guess, step, next_step):
+    """Go one small step from the dust towards the guess. Not all the way: he wants to look again."""
+    left, left_next = picture_left(step), picture_left(next_step)
+    guess = guess.clamp(-1, 1)
+    grains = (dust - left.sqrt() * guess) / (1 - left).sqrt()
+    return left_next.sqrt() * guess + (1 - left_next).sqrt() * grains
+
+
+@torch.no_grad()
+def paint(painter, dust, words, fewer, loud=2.0, wipes=50):
+    """These are the five lines from the video. Gives back every step: the guess, and the dust that is left."""
+    loud = torch.as_tensor(loud, device=dust.device, dtype=dust.dtype).expand(len(dust))[:, None, None, None]
+    steps = torch.linspace(STEPS, 0, wipes + 1, device=dust.device)
+
+    for step, next_step in zip(steps, steps[1:]):
+        a = look(painter, dust, step, words)  # "girl with a pearl earring"
+        b = look(painter, dust, step, fewer)  # "girl"
+        pearl = a - b
+        guess = b + loud * pearl
+        dust = wipe(dust, guess, step, next_step)  # please don't run
+        yield guess.clamp(-1, 1), dust
+
+
+def handful(number):
+    """A handful of dust: 128 x 128 dots with three random numbers each. The same number always gives the same dust."""
+    return torch.randn((1, 3, SIZE, SIZE), generator=torch.Generator().manual_seed(number))
+
+
+def without(words):
+    """What he compares it with: only the first word. If there is just one word, then silence."""
+    return words[:1] if len(words) > 1 else []
+
+
+def switches(painter, words):
+    """Every word he knows is a switch: 1 = somebody says it, 0 = nobody does."""
+    for word in words:
+        if word not in painter.words:
+            raise SystemExit(f'He doesn\'t know the word "{word}". He knows: {", ".join(painter.words)}')
+    return torch.tensor([[float(word in words) for word in painter.words]])
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("words", nargs="*", help='for example: girl "pearl earring" headscarf')
+    ask.add_argument("--loud", type=float, nargs="+", default=[2.0], help="0 = say nothing, 1 = say it, 2 = say it out loud, 30 = scream")
+    ask.add_argument("--dust", type=int, default=DUST, help="number of the handful, for example 0, 1, 2 ...")
+    ask.add_argument("--many", type=int, help="this many different handfuls")
+    ask.add_argument("--wipes", type=int, default=50)
+    ask.add_argument("--painter", type=Path, default=HERE / "painter.pt")
+    ask.add_argument("--out", default="painting.png")
+    o = ask.parse_args()
+
+    device = computer()
+    painter = load(o.painter, device)
+    if o.many:
+        dust, loud, names = torch.cat([handful(o.dust + i) for i in range(o.many)]), o.loud[:1] * o.many, None
+    else:
+        dust, loud = handful(o.dust).repeat(len(o.loud), 1, 1, 1), o.loud
+        names = [f"{' + '.join(o.words[1:])} x {x:g}" for x in o.loud] if len(o.words) > 1 else None
+    a, b = switches(painter, o.words).to(device), switches(painter, without(o.words)).to(device)
+
+    done = []
+    for i in range(0, len(dust), 40):  # forty at a time, so it fits on every computer
+        some = dust[i : i + 40].to(device)
+        for _, picture in paint(painter, some, a.expand(len(some), -1), b.expand(len(some), -1), loud[i : i + 40], o.wipes):
+            pass
+        done += [show(p, 128 if o.many else 384) for p in picture.cpu()]
+    sheet(done, 10 if o.many else len(done), names).save(o.out)
+    print("saved", o.out)
+
+
+if __name__ == "__main__":
+    main()
+
+
+### diary.py
+"""His diary: how old he is, what he can do, and what it costs.
+
+While he learns, he gets the same 64 handfuls of dust again and again, always with the same words. Every page goes into the folder
+my_painter/, together with diary.json: how many portraits he had seen by then, how many minutes that took, how wrong he still is
+in the exam (portraits he has never seen), and how much electricity went into him.
+
+Much more often he gets the same eight ruined portraits, and we write down what he believes is under the dust (eight.npz).
+"""
+
+import json
+import shutil
+import subprocess
+import threading
+import time
+
+import numpy as np
+import torch
+
+from model import picture_left
+from paint import handful, paint, switches, without
+
+SECONDS = [0, 10, 30, 60, 180, 600, 1800] + [3600 * h for h in range(1, 100)]
+PORTRAITS = [round(a * 10**k) for k in range(3, 9) for a in (1, 3)]
+# 64 wishes, and the number of the dust is the number of the wish
+WISHES = [["girl"]] * 16 + [["girl", "pearl earring"]] * 16 + [["girl", "pearl earring", "headscarf"]] * 12 + [["man"]] * 4
+WISHES += [["man", "beard"]] * 4 + [["man", "hat"]] * 2 + [["old", "man", "beard"]] * 2 + [["old", "girl"]] * 2 + [["child"]] * 4 + [[]] * 2
+
+
+class Diary:
+    def __init__(self, folder, painter, calm, teacher, school, eight=None, go_on=False, keep_free=2.0):
+        self.folder, self.painter, self.calm, self.teacher, self.school, self.keep_free = folder, painter, calm, teacher, school, keep_free
+        self.eight = torch.tensor(eight) if eight else school.lesson[:: len(school.lesson) // 8][:8]
+        self.steps = self.seen = 0
+        self.pages, self.wrong, self.spent, self.watts, self.kwh = [], [], 0.0, [], 0.0
+        folder.mkdir(parents=True, exist_ok=True)
+        if go_on:
+            rest = torch.load(folder / "rest.pt", map_location="cpu", weights_only=True)
+            painter.load_state_dict(rest["painter"])
+            calm.load_state_dict(rest["calm"])
+            teacher.load_state_dict(rest["teacher"])
+            self.steps, self.seen, self.spent, self.kwh = rest["steps"], rest["seen"], rest["spent"], rest["kwh"]
+            old = json.loads((folder / "diary.json").read_text())
+            self.pages, self.wrong, self.watts = [p for p in old["pages"] if p["seen"] <= self.seen], old["wrong"], old["watts"]
+            torch.manual_seed(self.steps)  # not the same portraits again
+        threading.Thread(target=self._watch_the_meter, daemon=True).start()
+        self.warm, self.start, self.rested = 0, None, time.time()
+        self.shots = self.ruin_eight()
+        if go_on:
+            old = np.load(folder / "eight.npz")
+            before = old["seen"] <= self.seen
+            self.shots.update({name: old[name][before] for name in ("guess", "seen", "seconds", "error")})
+        if not self.pages:
+            self.shot()
+            self.page()
+
+    @property
+    def seconds(self):
+        """How long he has been learning. The clock stands still while the computer plans ahead, and while he paints for this diary."""
+        return self.spent + (time.time() - self.start if self.start else 0)
+
+    @property
+    def hours(self):
+        return self.seconds / 3600
+
+    def write(self, how_many, wrong):
+        """After every step. Most of the time there is nothing to do."""
+        self.steps += 1
+        self.seen += how_many
+        self.warm += 1
+        if self.warm == 3:
+            wrong.item()  # wait until the card is really done with the planning
+            self.start = time.time()
+        if self.steps % 50 == 0:
+            self.wrong.append(wrong.item())
+        if self.seen >= 1.15 * self.shots["seen"][-1]:
+            self.shot()
+        last = self.pages[-1]
+        if any(last["seconds"] < s <= self.seconds for s in SECONDS) or any(last["seen"] < n <= self.seen for n in PORTRAITS):
+            self.page()
+        if time.time() - self.rested > 1200:
+            self.rest()
+
+    @torch.no_grad()
+    def ruin_eight(self):
+        """Eight portraits from his lessons, half ruined (step 500), once and for all."""
+        picture, words = self.school.get(self.eight)
+        left = picture_left(torch.tensor(500.0))
+        dusty = left.sqrt() * picture + (1 - left).sqrt() * torch.cat([handful(n) for n in range(8)]).to(picture.device)
+        nothing = {"guess": np.zeros((0, 8, 128, 128, 3), np.uint8), "seen": np.zeros(0, np.int64), "seconds": np.zeros(0), "error": np.zeros((0, 8))}
+        return {"number": self.eight.numpy(), "words": words.cpu().numpy(), "picture": colours(picture), "dusty": dusty.cpu().numpy().astype(np.float16), **nothing}
+
+    @torch.no_grad()
+    def shot(self):
+        """What does he believe is under them now?"""
+        device, old = self.school.device, self.shots
+        dusty, picture = torch.from_numpy(old["dusty"]).to(device).float(), torch.from_numpy(old["picture"]).to(device).permute(0, 3, 1, 2) / 127.5 - 1
+        step = torch.full((8,), 500.0, device=device)
+        with torch.autocast(device, torch.bfloat16, enabled=device == "cuda"):
+            guess = self.calm(dusty, step, torch.from_numpy(old["words"]).to(device))
+        error = ((guess - picture) ** 2).mean((1, 2, 3)) / (1 - picture_left(step))
+        for name, new in {"guess": colours(guess), "seen": self.seen, "seconds": self.seconds, "error": error.cpu().numpy()}.items():
+            old[name] = np.concatenate([old[name], np.asarray(new)[None]])
+
+    def page(self):
+        """One page: 64 pictures, the exam, the meter."""
+        self.spent, self.start, number = self.seconds, None, len(self.pages)
+        if self.room(0.02):
+            np.save(self.folder / f"page_{number:02d}.npy", self.sixtyfour())
+        exam, lesson = self.exam(self.school.exam), self.exam(self.school.lesson[:: max(1, len(self.school.lesson) // 1000)][:1000])
+        self.pages.append({"page": number, "seconds": round(self.spent, 1), "seen": self.seen, "error": exam, "error_at_school": lesson, "kwh": round(self.kwh, 4)})
+        told = {"wishes": WISHES, "dust": list(range(64)), "loud": 2, "pages": self.pages, "watts": self.watts, "wrong": self.wrong}
+        if self.room(0.02):
+            (self.folder / "diary.json").write_text(json.dumps(told))
+            self.save_shots()
+        print(f"page {number:>2}  {self.spent / 60:7.1f} min  {self.seen:>11,} portraits  error {exam:.5f} (at school {lesson:.5f})  {self.kwh:.2f} kWh", flush=True)
+        self.start = time.time() if self.warm >= 3 else None
+
+    @torch.no_grad()
+    def sixtyfour(self):
+        device = self.school.device
+        dust = torch.cat([handful(n) for n in range(64)]).to(device)
+        known = [[w for w in wish if w in self.calm.words] for wish in WISHES]
+        a = torch.cat([switches(self.calm, w) for w in known]).to(device)
+        b = torch.cat([switches(self.calm, without(w)) for w in known]).to(device)
+        with torch.autocast(device, torch.bfloat16, enabled=device == "cuda"):
+            for _, picture in paint(self.calm, dust, a, b, 2.0):
+                pass
+        return colours(picture)
+
+    @torch.no_grad()
+    def exam(self, pick):
+        """How wrong is he? Always the same portraits and the same dust, from thin to thick."""
+        device, dice, wrong = self.school.device, torch.Generator().manual_seed(5), []
+        for i in range(0, len(pick), 100):
+            picture, words = self.school.get(pick[i : i + 100])
+            step = torch.linspace(50, 950, len(picture), device=device)
+            left = picture_left(step)[:, None, None, None]
+            dust = torch.randn(picture.shape, generator=dice).to(device)
+            with torch.autocast(device, torch.bfloat16, enabled=device == "cuda"):
+                guess = self.calm(left.sqrt() * picture + (1 - left).sqrt() * dust, step, words)
+            wrong.append(((guess - picture) ** 2 / (1 - left)).mean((1, 2, 3)))
+        return round(torch.cat(wrong).mean().item(), 6)
+
+    def rest(self):
+        """Everything he needs to go on tomorrow. First a new file, then swap, so there is always a good one."""
+        self.rested = time.time()
+        if not self.room(0.6):
+            return
+        rest = {"painter": self.painter.state_dict(), "calm": self.calm.state_dict(), "teacher": self.teacher.state_dict()}
+        torch.save({**rest, "steps": self.steps, "seen": self.seen, "spent": self.seconds, "kwh": self.kwh}, self.folder / "rest.part")
+        (self.folder / "rest.part").rename(self.folder / "rest.pt")
+        self.save_shots()
+
+    def room(self, gigabytes):
+        """Is there room on the disk? We never fill it up, other programs live there too. If it gets tight, he goes on learning and only stops writing."""
+        free = shutil.disk_usage(self.folder).free / 2**30 - gigabytes
+        if free < self.keep_free:
+            print(f"the disk is almost full ({free:.1f} GB would be left), I don't write anything now", flush=True)
+        return free >= self.keep_free
+
+    def save_shots(self):
+        with open(self.folder / "eight.part", "wb") as file:
+            np.savez(file, **self.shots)
+        (self.folder / "eight.part").rename(self.folder / "eight.npz")
+
+    def close(self):
+        self.shot()
+        self.page()
+        self.rest()
+
+    def _watch_the_meter(self):
+        """Asks the graphics card every five seconds how many watts it is using."""
+        try:
+            ask = ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits", "-l", "5"]
+            for line in subprocess.Popen(ask, stdout=subprocess.PIPE, text=True).stdout:
+                self.watts.append(float(line))
+                self.kwh += float(line) * 5 / 3600 / 1000
+        except (OSError, ValueError):
+            pass  # no such card, no such number
+
+
+def colours(pictures):
+    """From -1 ... 1 to 0 ... 255"""
+    return ((pictures.float().clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+
+
+### bet.py
+"""The bet from the start of the video: there is no girl in this dust, and you will see her anyway.
+
+    python bet.py                    he finds her, and then we take her away again (bet.png and bet.gif)
+    python bet.py --words man beard  there is no man in it either
+    python bet.py --dust 7           another handful of dust
+"""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image, ImageFilter
+
+from model import STEPS, computer, load, picture_left
+from paint import handful, paint, switches, without
+from pictures import WALL, grains, write
+
+HERE = Path(__file__).resolve().parent
+BET = 263
+
+
+def alike(dust, picture):
+    """How much does the finished picture look like the dust it came from? 0 = not at all, 1 = the same. (Both blurred, as if you squint.)"""
+    soft = []
+    for x in (dust, picture):
+        x = np.asarray(x, dtype=np.float32).mean(0)
+        image = Image.fromarray(((x + 3) / 6 * 255).clip(0, 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(5))
+        soft.append(np.asarray(image, dtype=np.float32).ravel())
+    return float(np.corrcoef(*soft)[0, 1])
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("--words", nargs="+", default=["girl", "pearl earring", "headscarf"])
+    ask.add_argument("--dust", type=int, default=BET, help="number of the handful (default: the one from the bet)")
+    ask.add_argument("--painter", type=Path, default=HERE / "painter.pt")
+    ask.add_argument("--out", default="bet")
+    o = ask.parse_args()
+
+    device = computer()
+    painter, dust = load(o.painter, device), handful(o.dust)
+    print("49,152 numbers, and every one of them was rolled with a dice. The first five:", *[f"{x:+.2f}" for x in dust.flatten()[:5].tolist()])
+
+    a, b = switches(painter, o.words).to(device), switches(painter, without(o.words)).to(device)
+    wipes = [dust[0].numpy()] + [rest[0].cpu().numpy() for _, rest in paint(painter, dust.to(device), a, b)]
+    left = picture_left(torch.linspace(STEPS, 0, len(wipes))).tolist()
+    print(f'You say "{" + ".join(o.words)}", he wipes fifty times.')
+    print(f"How much of her was already in the dust: {alike(wipes[0], wipes[-1]):.2f} (0 = nothing, 1 = all of it)")
+
+    size, gap, some = 256, 10, [0, 10, 20, 30, 40, 50]
+    row = Image.new("RGB", (len(some) * (size + gap) + gap, size + 2 * gap + 36), WALL)
+    for i, n in enumerate(some):
+        row.paste(grains(wipes[n], size, left[n]), (gap + i * (size + gap), gap))
+        write(row, gap + i * (size + gap) + size // 2, size + gap + 24, "DUST" if n == 0 else f"{n} wipes", 20)
+    row.save(f"{o.out}.png")
+
+    pages = [grains(w, 384, x) for w, x in zip(wipes, left)]
+    pages = pages + pages[-2::-3] + pages[:1]  # there she is, and gone again
+    times = [1600] + [80] * 49 + [2200] + [40] * (len(pages) - 52) + [3200]
+    pages[0].save(f"{o.out}.gif", save_all=True, append_images=pages[1:], duration=times, loop=0, optimize=True)
+    print(f"saved {o.out}.png and {o.out}.gif")
+
+
+if __name__ == "__main__":
+    main()
+
+
+### twins.py
+"""Paints the pearl out.
+
+    python twins.py
+
+Girls with a pearl are different from other girls in many ways: finer clothes, hair pinned up, other centuries. If we only showed him
+those, "pearl earring" would also mean velvet and curls. So for every girl with a pearl we make a twin: the same picture, only without
+the pearl. He sees both, one with the word and one without. What's the difference? Nothing but the pearl.
+
+Needs the portraits, words.npy and pearl_box.npy (where the pearls hang, one box for each ear), makes twins.npz.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from unpack import faces
+
+HERE = Path(__file__).resolve().parent
+
+
+def paint_over(face, box):
+    """The spot inside the box gets its colours from its edge: every dot moves towards the average of its four neighbours, again and again."""
+    x0, y0, x1, y1 = box
+    top, left, bottom, right = max(0, y0 - 3), max(0, x0 - 3), min(128, y1 + 3), min(128, x1 + 3)
+    patch = face[top:bottom, left:right].astype(np.float32)
+    y, x = np.mgrid[top:bottom, left:right]
+    middle_y, middle_x, high, wide = (y0 + y1 - 1) / 2, (x0 + x1 - 1) / 2, (y1 - y0) / 2 + 1.2, (x1 - x0) / 2 + 1.2
+    hole = ((y - middle_y) / high) ** 2 + ((x - middle_x) / wide) ** 2 < 1.35
+    hole[[0, -1]] = hole[:, [0, -1]] = False
+    grain = patch - blur(patch)  # paintings are never perfectly smooth
+    patch[hole] = patch[~hole].mean(0)
+    for _ in range(400):
+        around = (np.roll(patch, 1, 0) + np.roll(patch, -1, 0) + np.roll(patch, 1, 1) + np.roll(patch, -1, 1)) / 4
+        patch[hole] = (0.4 * patch + 0.6 * around)[hole]
+    dice = np.random.default_rng(x0 * 1000 + y0)
+    patch[hole] += dice.normal(size=(hole.sum(), 1)) * np.quantile(np.abs(grain[~hole]), 0.25)
+    new = face.copy()
+    new[top:bottom, left:right] = patch.clip(0, 255).round()
+    return new
+
+
+def blur(patch):
+    return sum(np.roll(patch, (a, b), (0, 1)) for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
+
+
+def main():
+    data = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "data"
+    words, boxes = np.load(data / "words.npy"), np.load(data / "pearl_box.npy")
+    pearl = json.loads((data / "meta.json").read_text())["words"].index("pearl earring")
+    boxes = boxes.reshape(len(words), -1, 4)
+    number = np.nonzero((words[:, pearl] == 1) & (boxes[:, :, 0] >= 0).any(1))[0]
+    twins = faces(data, some=number)
+    for twin, ears in zip(twins, boxes[number].astype(int)):
+        for box in ears[ears[:, 0] >= 0]:
+            twin[:] = paint_over(twin, box)
+    np.savez(data / "twins.npz", number=number, face=twins)
+    print(f"{len(number):,} girls have a twin without a pearl now")
+
+
+if __name__ == "__main__":
+    main()
+
+
+### unpack.py
+"""Opens the portraits.
+
+    from unpack import faces
+    pictures = faces("data")          uint8 [N, 128, 128, 3], all of them in memory. 95,000 portraits need 4.7 GB
+
+get_school.py puts them into one big file (faces.npy). On our own PC there was no room left for that, so there they lie packed
+(faces.pack: one little WebP after the other, without loss, every dot stays the same). It doesn't matter which one you have.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+
+def faces(folder, some=None, threads=8):
+    """All portraits, or only those with the numbers in "some"."""
+    folder = Path(folder)
+    if not (folder / "faces.pack").exists():
+        there = np.load(folder / "faces.npy", mmap_mode="r")
+        return np.array(there if some is None else there[some])
+    import cv2  # only the packed ones need it
+
+    at = np.load(folder / "faces_at.npy")  # portrait number i lies between at[i] and at[i + 1]
+    pack = np.memmap(folder / "faces.pack", np.uint8, "r")
+    some = np.arange(len(at) - 1) if some is None else np.asarray(some)
+    out = np.empty((len(some), 128, 128, 3), np.uint8)
+
+    def handful(start):
+        for k in range(start, min(start + 256, len(some))):
+            i = some[k]
+            out[k] = cv2.imdecode(np.array(pack[at[i] : at[i + 1]]), cv2.IMREAD_COLOR)[:, :, ::-1]
+
+    with ThreadPoolExecutor(threads) as crowd:
+        list(crowd.map(handful, range(0, len(some), 256)))
+    return out
+
+
+### export.py
+"""Packs the painter for the web page: docs/model/painter.onnx and manifest.json.
+
+    python export.py                          painter.pt, half the digits (about 60 MB)
+    python export.py --painter my_painter.pt
+
+A browser can't read Python. So we write down every single multiplication he does in a file format that browsers understand (ONNX).
+Afterwards we ask both, the original and the copy, the same questions and compare the answers.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from model import SIZE, STEPS, load, picture_left
+
+HERE = Path(__file__).resolve().parent
+
+
+class ForTheBrowser(nn.Module):
+    """Outside normal numbers, inside short ones (16 bits). Only the dustiness stays exact, it is too fine for short numbers."""
+
+    def __init__(self, painter, short=True):
+        super().__init__()
+        self.painter, self.short = painter, short
+
+    def forward(self, x, t, w):
+        told = self.painter.told(t, w)
+        change = self.painter.think(x.half(), told.half()).float() if self.short else self.painter.think(x, told)
+        left = picture_left(t)[:, None, None, None]
+        return left.sqrt() * x - (1 - left).sqrt() * change
+
+
+def pack(painter, path, short=True):
+    painter = painter.half() if short else painter.float()
+    x, t, w = torch.randn(2, 3, SIZE, SIZE), torch.tensor([500.0, 900.0]), torch.zeros(2, len(painter.words))
+    torch.onnx.export(
+        ForTheBrowser(painter, short).eval(), (x, t, w), str(path), dynamo=False, opset_version=18,
+        input_names=["x", "t", "w"], output_names=["guess"], dynamic_axes={name: {0: "B"} for name in ("x", "t", "w", "guess")},
+    )  # fmt: skip
+
+
+@torch.no_grad()
+def compare(painter, path):
+    """The same dust and the same words for both. How far apart are the answers, on a scale from -1 to 1?"""
+    import onnxruntime
+
+    copy = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    painter, dice = painter.float(), torch.Generator().manual_seed(1)
+    worst, mean = 0.0, []
+    for step in (1000, 900, 700, 500, 300, 100, 20):
+        x = torch.randn((2, 3, SIZE, SIZE), generator=dice)
+        t = torch.full((2,), float(step))
+        w = (torch.rand((2, len(painter.words)), generator=dice) < 0.3).float()
+        apart = np.abs(painter(x, t, w).numpy() - copy.run(["guess"], {"x": x.numpy(), "t": t.numpy(), "w": w.numpy()})[0])
+        worst, mean = max(worst, float(apart.max())), mean + [float(apart.mean())]
+    return worst, float(np.mean(mean))
+
+
+def contents(painter, version, wipes=50, **more):
+    """What the web page has to know about him."""
+    steps = torch.linspace(STEPS, 0, wipes + 1, dtype=torch.float64)
+    return {
+        "version": version, "size": SIZE, "channels": 3, "words": painter.words,
+        "t": steps.tolist(), "ab": [float(f"{v:.8g}") for v in picture_left(steps).tolist()],
+        "inputs": {"x": ["B", 3, SIZE, SIZE], "t": ["B"], "w": ["B", len(painter.words)]}, "outputs": {"guess": ["B", 3, SIZE, SIZE]},
+        "numbers": sum(p.numel() for p in painter.parameters()), "maps": {}, **more,
+    }  # fmt: skip
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("--painter", type=Path, default=HERE / "painter.pt")
+    ask.add_argument("--out", type=Path, default=HERE / "docs" / "model")
+    ask.add_argument("--version", type=int, help="default: one more than the version that is there")
+    ask.add_argument("--note", default="", help="a sentence for the manifest")
+    o = ask.parse_args()
+
+    o.out.mkdir(parents=True, exist_ok=True)
+    there = o.out / "manifest.json"
+    old = json.loads(there.read_text()) if there.exists() else {}
+    painter = load(o.painter)
+    new = o.out / "painter.part.onnx"
+    pack(painter, new)
+    worst, mean = compare(load(o.painter), new)
+    print(f"{new.stat().st_size / 1e6:.1f} MB. Copy and original differ by {mean:.5f} on average, {worst:.4f} at most (on a scale from -1 to 1)")
+
+    # First the numbers, then the list of contents, each one in a single move, so nobody ever reads half a file.
+    told = contents(painter, o.version or old.get("version", 0) + 1, dust=old.get("dust", {}), note=o.note, difference={"mean": mean, "worst": worst})
+    (o.out / "manifest.part.json").write_text(json.dumps(told, indent=1))
+    new.rename(o.out / "painter.onnx")
+    (o.out / "manifest.part.json").rename(there)
+    print("saved", o.out / "painter.onnx", "version", told["version"])
+
+
+if __name__ == "__main__":
+    main()
+
+
+### wall.py
+"""Makes the pictures of the README.
+
+    python wall.py          everything (about a minute with a graphics card, some minutes without one)
+    python wall.py wall     only one of them: wall, minus, words, silence, years
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+from PIL import Image
+
+from model import STEPS, computer, load, picture_left
+from paint import DUST, handful, paint, switches, without
+from pictures import WALL, grains, sheet, show, write
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE / "pictures"
+COLOURS = [(38, 68, 146), (60, 60, 150), (98, 46, 150), (31, 122, 82), (170, 110, 20), (196, 50, 32)]
+
+
+def run(painter, dust, wishes, loud=2.0):
+    """Every guess on the way, and the finished pictures. A wish is a list of words."""
+    device = next(painter.parameters()).device
+    a = torch.cat([switches(painter, w) for w in wishes]).to(device)
+    b = torch.cat([switches(painter, without(w)) for w in wishes]).to(device)
+    steps = list(paint(painter, dust.to(device), a, b, loud))
+    return torch.stack([g for g, _ in steps], 1).cpu().numpy(), steps[-1][1].cpu().numpy()
+
+
+def wall(painter):
+    """Every row starts with the same dust. From left to right he wipes, from top to bottom I get louder."""
+    loud, wipes, s, g, side, head = [0, 1, 2, 4, 8, 30], [5, 10, 15, 20, 30, 50], 170, 14, 130, 56
+    guesses, _ = run(painter, handful(DUST).repeat(len(loud), 1, 1, 1), [["girl", "pearl earring"]] * len(loud), loud)
+    image = Image.new("RGB", (side + 7 * (s + g) + g, head + len(loud) * (s + 2 * g)), WALL)
+    write(image, side + g + s // 2, head // 2, "DUST", 24)
+    for c, n in enumerate(wipes):
+        write(image, side + g + (c + 1) * (s + g) + s // 2, head // 2, f"{n} wipes", 24)
+    for r, colour in enumerate(COLOURS):
+        y = head + r * (s + 2 * g)
+        image.paste(colour, (0, y, image.width, y + s + 2 * g))
+        write(image, side // 2 + 4, y + g + s // 2, f"x {loud[r]:g}", 40)
+        image.paste(grains(handful(DUST)[0].numpy(), s), (side + g, y + g))
+        for c, n in enumerate(wipes):
+            image.paste(show(guesses[r, n - 1], s), (side + g + (c + 1) * (s + g), y + g))
+    image.save(OUT / "wall.png")
+
+
+def words(painter):
+    """The same dust, other words."""
+    wishes = [["girl"], ["girl", "pearl earring"], ["girl", "headscarf"], ["girl", "pearl earring", "headscarf"], ["old", "girl"]]
+    wishes += [["child"], ["man"], ["man", "beard"], ["man", "hat"], ["old", "man", "beard"]]
+    _, done = run(painter, handful(DUST).repeat(len(wishes), 1, 1, 1), wishes)
+    sheet([show(p, 256) for p in done], 5, [" + ".join(w) for w in wishes]).save(OUT / "words.png")
+
+
+def silence(painter):
+    """Many handfuls of dust, and nobody says a word. That is what he paints when you leave him alone."""
+    done = []
+    for i in range(0, 200, 40):
+        _, some = run(painter, torch.cat([handful(n) for n in range(i, i + 40)]), [[]] * 40, 0.0)
+        done += [show(p) for p in some]
+    sheet(done, 20, gap=4).save(OUT / "silence.jpg", quality=90)
+
+
+def years(painter):
+    """The same handfuls of dust, painted by him at different ages. Out of the diary he kept while he was learning."""
+    folder = HERE / "my_painter"
+    pages, rows, s, side = json.loads((folder / "diary.json").read_text())["pages"], [], 128, 190
+    want = [0, 60, 180, 600, 1800, 3600, 3 * 3600, 1e9]
+    chosen = sorted({min(range(len(pages)), key=lambda p: abs(pages[p]["seconds"] - t)) for t in want})
+    image = Image.new("RGB", (side + 10 * (s + 6) + 6, len(chosen) * (s + 6) + 6), WALL)
+    for r, p in enumerate(chosen):
+        t, y = pages[p]["seconds"], 6 + r * (s + 6)
+        write(image, side // 2, y + s // 2, "new" if t < 1 else f"{t:.0f} seconds" if t < 100 else f"{t / 60:.0f} minutes" if t < 5400 else f"{t / 3600:.0f} hours", 24)
+        for c, face in enumerate(np.load(folder / f"page_{p:02d}.npy")[[0, 1, 2, 16, 17, 18, 32, 33, 48, 52]]):
+            image.paste(Image.fromarray(face), (side + 6 + c * (s + 6), y))
+    image.save(OUT / "years.jpg", quality=92)
+
+
+def main():
+    makers = {f.__name__: f for f in (wall, words, silence, years)}
+    painter = load(HERE / "painter.pt", computer())
+    OUT.mkdir(exist_ok=True)
+    for name in sys.argv[1:] or makers:
+        makers[name](painter)
+        print("made", name)
+
+
+if __name__ == "__main__":
+    main()
+
+
+### pictures.py
+"""From numbers to pictures."""
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+WALL = (42, 26, 60)
+
+
+def show(numbers, size=None):
+    """3 x 128 x 128 numbers become a picture. -1 is dark, 1 is bright, and whatever lies outside gets cut off."""
+    v = np.clip((np.asarray(numbers, dtype=np.float32) + 1) * 127.5, 0, 255).round().astype(np.uint8)
+    image = Image.fromarray(v.transpose(1, 2, 0))
+    return image if size in (None, image.width) else image.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def grains(dust, size=None, left=0.0):
+    """The dust itself. Every little square is one dot, nothing is smoothed. Pure dust is printed paler, or nearly half of it would be cut off.
+
+    left = how much of a picture is already in it (0 = only dust, 1 = finished)
+    """
+    image = show(np.asarray(dust, dtype=np.float32) / (1 + 1.5 * (1 - left) ** 0.5))
+    return image if size is None else image.resize((size, size), Image.Resampling.NEAREST if left < 1 else Image.Resampling.LANCZOS)
+
+
+def write(image, x, y, text, size=22, colour=(255, 255, 255), anchor="mm"):
+    ImageDraw.Draw(image).text((x, y), text, fill=colour, font=ImageFont.load_default(size), anchor=anchor)
+
+
+def sheet(images, across, names=None, gap=10):
+    """Many pictures in rows. names = a line under each of them."""
+    size, line = images[0].width, 34 if names else 0
+    rows = -(-len(images) // across)
+    wall = Image.new("RGB", (across * (size + gap) + gap, rows * (size + gap + line) + gap), WALL)
+    for i, image in enumerate(images):
+        x, y = gap + i % across * (size + gap), gap + i // across * (size + gap + line)
+        wall.paste(image, (x, y))
+        if names:
+            write(wall, x + size // 2, y + size + line // 2 + 2, names[i], min(20, size // 8))
+    return wall

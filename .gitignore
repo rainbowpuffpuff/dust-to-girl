@@ -1,0 +1,11 @@
+data/
+__pycache__/
+*.pyc
+my_painter.*
+my_painter/
+/painting.png
+/bet.gif
+/bet.png
+*.part*
+# other people's pictures that only the film quotes
+/docs/film/

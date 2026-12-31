@@ -1,0 +1,3 @@
+face_finder.onnx
+*.part
+__pycache__/
